@@ -157,6 +157,16 @@ export function WebhookTester() {
   const [eventDropdownOpen, setEventDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
+  // Set once the editor holds content the user chose (typed, picked a template,
+  // selected or replayed history). After that, template loads must never
+  // replace the draft with a sample (#752).
+  const draftTouchedRef = useRef(false);
+
+  const setDraft = useCallback((payload: string, eventType?: string) => {
+    draftTouchedRef.current = true;
+    if (eventType !== undefined) setSelectedEventType(eventType);
+    setPayloadEditor(payload);
+  }, []);
 
   const loadTemplates = useCallback(async () => {
     setTemplatesLoading(true);
@@ -164,7 +174,9 @@ export function WebhookTester() {
     try {
       const data = await fetchWebhookTemplates();
       setTemplates(data);
-      if (data.length > 0) {
+      // Only prefill a sample on a fresh visit: a slow response must not
+      // overwrite a draft or a history selection made while it was in flight.
+      if (data.length > 0 && !draftTouchedRef.current) {
         setSelectedEventType(data[0].eventType);
         setPayloadEditor(JSON.stringify(data[0].samplePayload, null, 2));
       }
@@ -180,16 +192,19 @@ export function WebhookTester() {
     try {
       const data = await fetchWebhookHistory();
       setHistory(data);
-      if (data.length > 0 && !result) {
-        setResult(data[0]);
+      // Functional update keeps this callback stable: depending on `result`
+      // re-ran the mount effect (and its template load) on every selection.
+      if (data.length > 0) {
+        setResult((current) => current ?? data[0]);
       }
     } catch {
       // silently fail on history load
     } finally {
       setHistoryLoading(false);
     }
-  }, [result]);
+  }, []);
 
+  // Initial load only — both loaders are stable, so this runs once per mount.
   useEffect(() => {
     void loadTemplates();
     void loadHistory();
@@ -293,8 +308,7 @@ export function WebhookTester() {
   }, []);
 
   const handleEventTypeSelect = (template: WebhookTemplate) => {
-    setSelectedEventType(template.eventType);
-    setPayloadEditor(JSON.stringify(template.samplePayload, null, 2));
+    setDraft(JSON.stringify(template.samplePayload, null, 2), template.eventType);
     setEventDropdownOpen(false);
   };
 
@@ -421,8 +435,7 @@ export function WebhookTester() {
       const res = await replayWebhook(historyId);
       setResult(res);
       setEndpointUrl(res.endpointUrl);
-      setSelectedEventType(res.eventType);
-      setPayloadEditor(formatJson(res.payload));
+      setDraft(formatJson(res.payload), res.eventType);
       restoreMethodFromHistory(res.method);
       await loadHistory();
     } catch (err) {
@@ -548,7 +561,8 @@ export function WebhookTester() {
             </div>
             <textarea
               value={payloadEditor}
-              onChange={(e) => setPayloadEditor(e.target.value)}
+              onChange={(e) => setDraft(e.target.value)}
+              aria-label="Webhook payload editor"
               rows={10}
               className={cn(
                 'w-full rounded-md border bg-background p-3 font-mono text-xs leading-relaxed focus:outline-none focus:ring-1',
@@ -900,8 +914,7 @@ export function WebhookTester() {
                     onClick={() => {
                       setResult(item);
                       setEndpointUrl(item.endpointUrl);
-                      setSelectedEventType(item.eventType);
-                      setPayloadEditor(formatJson(item.payload));
+                      setDraft(formatJson(item.payload), item.eventType);
                       restoreMethodFromHistory(item.method);
                     }}
                   >
